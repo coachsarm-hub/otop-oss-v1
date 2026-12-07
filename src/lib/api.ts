@@ -1,10 +1,14 @@
 import type {
   AuditLogEntry,
   District,
+  DistrictDashboardRow,
   Enterprise,
   KnowledgeAccessLevel,
   KnowledgeDocument,
+  OtopProduct,
+  OtopProductCategory,
   RequestStatus,
+  ServiceLogEntry,
   ServiceRequest,
   ServiceType,
   StagingDryRunReport,
@@ -70,6 +74,48 @@ export interface RagQueryResponse {
   filteredDocCount: number;
 }
 
+export interface OtopLookupResponse {
+  found: boolean;
+  otopCode: string;
+  districtCode: string | null;
+  districtNameTh: string | null;
+  enterpriseNameTh: string | null;
+  verified: boolean;
+}
+
+export interface ProductSearchResponse {
+  total: number;
+  products: OtopProduct[];
+  categories: OtopProductCategory[];
+  externalShopBaseUrl: string;
+}
+
+export interface DashboardSummaryResponse {
+  scopeMode: 'province_all_18' | 'district_only';
+  scopedDistrictCode: string | null;
+  totals: {
+    totalSessions: number;
+    entrepreneurCount: number;
+    citizenCount: number;
+    officerAssistedCount: number;
+    byService: Record<ServiceType, number>;
+  };
+  districts: DistrictDashboardRow[];
+  recentLogs: ServiceLogEntry[];
+}
+
+export interface SheetsSnapshotResponse {
+  mode: string;
+  spreadsheetIdStatus: string;
+  districtsCount: number;
+  tabs: Array<{
+    tabName: string;
+    purpose: string;
+    rowCount: number;
+    columns: string[];
+  }>;
+}
+
 async function apiFetch<T>(
   path: string,
   options: RequestInit = {},
@@ -92,9 +138,76 @@ async function apiFetch<T>(
 
 export const api = {
   getMeta: () => apiFetch<MetaResponse>('/api/meta'),
-  getSandboxAccounts: () =>
-    apiFetch<{ accounts: UserAccount[] }>('/api/auth/sandbox-accounts'),
-  createChallenge: (accountId: string) =>
+  getHumanChallenge: () =>
+    apiFetch<{ challengeId: string; questionTh: string }>('/api/security/human-challenge'),
+  lookupOtop: (otopCode: string) =>
+    apiFetch<OtopLookupResponse>('/api/lookup/otop', {
+      method: 'POST',
+      body: JSON.stringify({ otopCode }),
+    }),
+  searchOtopProducts: (params?: { q?: string; districtCode?: string; category?: string }) => {
+    const sp = new URLSearchParams();
+    if (params?.q?.trim()) sp.set('q', params.q.trim());
+    if (params?.districtCode) sp.set('districtCode', params.districtCode);
+    if (params?.category) sp.set('category', params.category);
+    const qs = sp.toString();
+    return apiFetch<ProductSearchResponse>(`/api/products/search${qs ? `?${qs}` : ''}`);
+  },
+  startDirectApplicantSession: (payload: {
+    applicantType: 'entrepreneur' | 'citizen';
+    otopCode?: string;
+    fullName: string;
+    phone?: string;
+    districtCode: string;
+    pdpaConsent: boolean;
+    humanChallengeId: string;
+    humanAnswer: string;
+  }) =>
+    apiFetch<{
+      token: string;
+      user: UserAccount;
+      districtNameTh: string;
+      enterpriseNameTh?: string;
+      expiresAt: number;
+    }>('/api/auth/applicant/direct', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  getOfficerDirectory: () =>
+    apiFetch<{ officers: UserAccount[] }>('/api/auth/officer-directory'),
+  getOfficerBootstrapStatus: () =>
+    apiFetch<{ initialized: boolean }>('/api/auth/officer-bootstrap-status'),
+  bootstrapOfficerPassword: (password: string) =>
+    apiFetch<{ ok: boolean }>('/api/auth/officer-bootstrap', {
+      method: 'POST',
+      body: JSON.stringify({ password }),
+    }),
+  createApplicantChallenge: (payload: {
+    applicantType: 'entrepreneur' | 'citizen';
+    otopCode?: string;
+    fullName: string;
+    phone: string;
+    districtCode: string;
+    pdpaConsent: boolean;
+  }) =>
+    apiFetch<{
+      challengeId: string;
+      accountId: string;
+      displayName: string;
+      roleLabelTh: string;
+      enterpriseStatusNote: string;
+      mfaRequired: boolean;
+      expiresInSeconds: number;
+      sandboxCode?: string;
+    }>('/api/auth/applicant/challenge', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  createOfficerChallenge: (payload: {
+    districtCode: string;
+    username: string;
+    password: string;
+  }) =>
     apiFetch<{
       challengeId: string;
       accountId: string;
@@ -103,9 +216,25 @@ export const api = {
       mfaRequired: boolean;
       expiresInSeconds: number;
       sandboxCode?: string;
-    }>('/api/auth/challenge', {
+    }>('/api/auth/officer/challenge', {
       method: 'POST',
-      body: JSON.stringify({ accountId }),
+      body: JSON.stringify(payload),
+    }),
+  createPortalChallenge: (
+    portalKey: 'province' | 'editorial' | 'admin',
+    payload: { username: string; password: string }
+  ) =>
+    apiFetch<{
+      challengeId: string;
+      accountId: string;
+      displayName: string;
+      roleLabelTh: string;
+      mfaRequired: boolean;
+      expiresInSeconds: number;
+      sandboxCode?: string;
+    }>(`/api/auth/portal/${encodeURIComponent(portalKey)}/challenge`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
     }),
   verifyChallenge: (challengeId: string, otpCode: string) =>
     apiFetch<{ token: string; expiresAt: number; user: UserAccount }>('/api/auth/verify', {
@@ -120,6 +249,19 @@ export const api = {
 
   getMyEnterprises: (token: string) =>
     apiFetch<{ enterprises: Enterprise[] }>('/api/enterprises/mine', {}, token),
+
+  getOfficerEnterprises: (token: string) =>
+    apiFetch<{
+      enterprises: Array<{
+        id: string;
+        registrationCode: string;
+        nameTh: string;
+        districtCode: string;
+        districtNameTh: string;
+        category: string;
+        verified: boolean;
+      }>;
+    }>('/api/officer/enterprises', {}, token),
 
   getRequests: (
     token: string,
@@ -229,6 +371,45 @@ export const api = {
       { method: 'POST', body: JSON.stringify({ question, serviceType }) },
       token
     ),
+
+  sendChatMessage: (
+    token: string,
+    payload: {
+      message: string;
+      serviceCategory: ServiceType | 'all';
+      history: Array<{ sender: 'user' | 'bot'; text: string }>;
+    }
+  ) =>
+    apiFetch<RagQueryResponse>(
+      '/api/chat/message',
+      { method: 'POST', body: JSON.stringify(payload) },
+      token
+    ),
+
+  completeServiceChat: (
+    token: string,
+    payload: {
+      serviceCategory: ServiceType;
+      districtCode: string;
+      chatSummary: string;
+      otopCode?: string;
+      assistedTargetType?: 'entrepreneur' | 'citizen';
+      contactName?: string;
+      phone?: string;
+      messageCount: number;
+    }
+  ) =>
+    apiFetch<{ log: ServiceLogEntry }>(
+      '/api/chat/complete',
+      { method: 'POST', body: JSON.stringify(payload) },
+      token
+    ),
+
+  getDashboardSummary: (token: string) =>
+    apiFetch<DashboardSummaryResponse>('/api/dashboard/summary', {}, token),
+
+  getSheetsSnapshot: (token: string) =>
+    apiFetch<SheetsSnapshotResponse>('/api/sheets/snapshot', {}, token),
 
   getAdminUsers: (token: string) =>
     apiFetch<{ users: UserAccount[] }>('/api/admin/users', {}, token),

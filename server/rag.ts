@@ -159,3 +159,26 @@ export async function queryApprovedKnowledgeRag(params: {
     filteredDocCount: accessibleDocs.length,
   };
 }
+
+export async function chatWithApprovedKnowledge(params: {
+  message: string;
+  serviceCategory: ServiceType | 'all';
+  history: Array<{ sender: 'user' | 'bot'; text: string }>;
+  user: UserAccount | null;
+}): Promise<RagQueryResult> {
+  const recentContext = params.history
+    .slice(-6)
+    .map((m) => `${m.sender === 'user' ? 'ผู้ใช้' : 'ผู้ช่วย'}: ${m.text.slice(0, 300)}`)
+    .join('\n');
+
+  const combinedQuestion = recentContext
+    ? `บริบทการสนทนาก่อนหน้า:\n${recentContext}\n\nคำถามล่าสุด:\n${params.message}`
+    : params.message;
+
+  return queryApprovedKnowledgeRag({
+    question: combinedQuestion,
+    serviceType: params.serviceCategory,
+    user: params.user,
+  });
+}
+

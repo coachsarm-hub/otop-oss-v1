@@ -4,9 +4,12 @@ import type { UserAccount } from '../types/otop';
 
 export type AppRoute =
   | 'landing'
+  | 'services'
+  | 'chat'
   | 'request'
   | 'track'
   | 'knowledge'
+  | 'profile'
   | 'workbench'
   | 'blueprint';
 
@@ -19,7 +22,7 @@ interface TopNavProps {
 
 const NAV_ITEMS: Array<{ id: AppRoute; label: string }> = [
   { id: 'landing', label: 'หน้าหลัก' },
-  { id: 'request', label: 'ยื่นคำขอ' },
+  { id: 'chat', label: 'แชทบริการ' },
   { id: 'track', label: 'ติดตามสถานะ' },
   { id: 'knowledge', label: 'คลังความรู้' },
   { id: 'workbench', label: 'เจ้าหน้าที่' },
@@ -36,13 +39,18 @@ export function TopNav({ activeRoute, onNavigate, currentUser, onOpenAuth }: Top
   return (
     <header className="sticky top-0 z-40 bg-[#FFFDF9]/95 backdrop-blur-sm border-b border-[#DFD3C3]">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-8">
-        {/* Zone 1: Single text element wordmark */}
+        {/* Zone 1: Brand Logo */}
         <button
           type="button"
           onClick={() => handleNav('landing')}
-          className="font-display text-lg font-bold tracking-tight text-[#1B2A4A] whitespace-nowrap shrink-0 hover:text-[#882020] transition-colors cursor-pointer"
+          aria-label="หน้าหลัก OTOP Kalasin One Stop Service"
+          className="flex items-center shrink-0 hover:opacity-90 transition-opacity cursor-pointer focus:outline-none"
         >
-          OTOP กาฬสินธุ์
+          <img
+            src="/assets/aistudio/______OTOP________________________9c2319aa.png"
+            alt="OTOP Kalasin One Stop Service"
+            className="h-11 sm:h-12 w-auto object-contain"
+          />
         </button>
 
         {/* Zone 2: 5 concise single-line text links */}

@@ -1,15 +1,24 @@
 import { useEffect, useState } from 'react';
-import { BookOpen, Search, ShieldCheck } from 'lucide-react';
+import { BookOpen, ExternalLink, Search, ShieldCheck } from 'lucide-react';
 import { api, type MetaResponse, type RagQueryResponse } from '../lib/api';
 import type { KnowledgeDocument, ServiceType, UserAccount } from '../types/otop';
+import type { AppRoute } from './TopNav';
 
 interface KnowledgeRagViewProps {
   meta: MetaResponse | null;
+  publicDocs: KnowledgeDocument[];
   currentUser: UserAccount | null;
   token: string | null;
+  onNavigate: (route: AppRoute) => void;
 }
 
-export function KnowledgeRagView({ meta, currentUser, token }: KnowledgeRagViewProps) {
+export function KnowledgeRagView({
+  meta,
+  publicDocs,
+  currentUser,
+  token,
+  onNavigate,
+}: KnowledgeRagViewProps) {
   const [serviceFilter, setServiceFilter] = useState<ServiceType | 'all'>('all');
   const [keyword, setKeyword] = useState('');
   const [docs, setDocs] = useState<KnowledgeDocument[]>([]);
@@ -244,6 +253,85 @@ export function KnowledgeRagView({ meta, currentUser, token }: KnowledgeRagViewP
             ))}
           </div>
         )}
+      </section>
+
+      {/* Approved Knowledge Highlights (Moved from Landing) */}
+      {publicDocs.length > 0 && (
+        <section className="space-y-5 pt-2">
+          <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
+            <div>
+              <p className="text-xs font-medium text-[#882020]">คลังความรู้ที่ผ่านการอนุมัติ</p>
+              <h2 className="font-display text-2xl font-bold text-[#1B2A4A] mt-1">
+                ข่าวสารและคู่มือแนะนำสำหรับผู้ประกอบการ
+              </h2>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+            {publicDocs.slice(0, 2).map((doc) => (
+              <article
+                key={doc.id}
+                className="bg-[#FFFDF9] border border-[#DFD3C3] rounded-xl p-5 space-y-2.5"
+              >
+                <div className="flex flex-wrap items-center gap-2 text-xs text-[#646D7A]">
+                  <span>{meta?.services[doc.serviceType]?.shortTitleTh || doc.serviceType}</span>
+                  <span aria-hidden="true">·</span>
+                  <span className="font-mono tabular-nums">มีผล {doc.effectiveDate}</span>
+                  <span aria-hidden="true">·</span>
+                  <span>อนุมัติแล้ว</span>
+                </div>
+                <h3 className="font-display text-lg font-semibold text-[#1B2A4A] leading-snug">
+                  {doc.title}
+                </h3>
+                <p className="text-sm text-[#3D4A61] leading-relaxed">{doc.summary}</p>
+                <p className="text-xs text-[#646D7A] pt-1">แหล่งที่มา: {doc.sourceName}</p>
+              </article>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {/* Verified Contact Channels & Blueprint Link (Moved from Landing) */}
+      <section>
+        <div className="bg-[#1B2A4A] text-[#FAF6EE] rounded-2xl p-6 sm:p-8 grid grid-cols-1 lg:grid-cols-12 gap-6 items-center">
+          <div className="lg:col-span-8 space-y-2">
+            <h2 className="font-display text-xl sm:text-2xl font-bold">
+              {meta?.officialContactNotice.officeName ||
+                'สำนักงานพัฒนาชุมชนจังหวัดกาฬสินธุ์ (OTOP One Stop Service)'}
+            </h2>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-sm text-[#FAF6EE]/85 pt-2">
+              <p>
+                ที่ตั้งจุดบริการ:{' '}
+                {meta?.officialContactNotice.addressStatus ||
+                  'ศาลากลางจังหวัดกาฬสินธุ์ (หลังใหม่) ชั้น 3 ถนนเลี่ยงเมืองหัวคู ต.กาฬสินธุ์ อ.เมืองกาฬสินธุ์ จ.กาฬสินธุ์ 46000'}
+              </p>
+              <p>
+                โทรศัพท์หน่วยงาน:{' '}
+                {meta?.officialContactNotice.phoneStatus ||
+                  '0-4381-1274 ต่อ 115 (โทรสาร 0-4381-1274)'}
+              </p>
+              <p>อีเมลทางการ: {meta?.officialContactNotice.emailStatus || 'cddkalasin@gmail.com'}</p>
+              <p>
+                เวลาทำการและ SLA:{' '}
+                {meta?.officialContactNotice.officeHoursStatus ||
+                  'วันจันทร์–ศุกร์ 08.30–16.30 น. (เกณฑ์ SLA รอยืนยัน)'}
+              </p>
+            </div>
+            <p className="text-xs text-[#E6D7C3] pt-2">
+              ข้อมูลติดต่อหน่วยงานอ้างอิงจากสำนักงานพัฒนาชุมชนจังหวัดกาฬสินธุ์ สำหรับการให้บริการคำปรึกษา OTOP One Stop Service
+            </p>
+          </div>
+          <div className="lg:col-span-4 flex flex-col sm:flex-row lg:flex-col gap-3 lg:items-end">
+            <button
+              type="button"
+              onClick={() => onNavigate('blueprint')}
+              className="inline-flex items-center justify-center gap-2 px-5 py-2.5 rounded-lg bg-[#C9932E] hover:bg-[#B48224] text-[#1B2A4A] font-semibold text-sm transition-colors cursor-pointer"
+            >
+              <ExternalLink className="w-4 h-4" />
+              ดูพิมพ์เขียวระบบ, Wireframe & Schema
+            </button>
+          </div>
+        </div>
       </section>
     </div>
   );

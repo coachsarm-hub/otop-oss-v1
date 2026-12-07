@@ -5,7 +5,8 @@ export type UserRole =
   | 'provincial_officer'
   | 'central_officer'
   | 'content_editor'
-  | 'system_admin';
+  | 'system_admin'
+  | 'super_admin';
 
 export type ServiceType =
   | 'knowledge_product'
@@ -37,7 +38,11 @@ export interface District {
 
 export interface UserAccount {
   id: string;
+  username?: string;
   displayName: string;
+  applicantType?: 'entrepreneur' | 'citizen';
+  otopRegistrationCode?: string;
+  phoneMasked?: string;
   role: UserRole;
   roleLabelTh: string;
   assignedDistrictCode?: string;
@@ -64,6 +69,32 @@ export interface Enterprise {
   salesChannelSample: string;
   ohkShopLinked: boolean;
   ohkShopStatus: 'not_linked' | 'pending_authorization';
+  isSampleData: boolean;
+}
+
+export type OtopProductCategory =
+  | 'อาหาร'
+  | 'เครื่องดื่ม'
+  | 'ผ้าและเครื่องแต่งกาย'
+  | 'ของใช้ ของตกแต่ง ของที่ระลึก'
+  | 'สมุนไพรที่ไม่ใช่อาหาร';
+
+export interface OtopProduct {
+  id: string;
+  otopCode: string;
+  productNameTh: string;
+  category: OtopProductCategory;
+  enterpriseNameTh: string;
+  districtCode: string;
+  districtNameTh: string;
+  starCount: number;
+  starLevel: string;
+  description: string;
+  priceRangeSample: string;
+  publicSalesChannel: string;
+  imageUrl: string;
+  externalShopUrl: string;
+  status: 'approved' | 'pending';
   isSampleData: boolean;
 }
 
@@ -180,3 +211,51 @@ export interface StagingDryRunReport {
     resolution: string;
   }>;
 }
+
+export interface ChatCitation {
+  docId: string;
+  title: string;
+  sourceName: string;
+  effectiveDate: string;
+}
+
+export interface ServiceChatMessage {
+  id: string;
+  sender: 'user' | 'bot';
+  text: string;
+  serviceCategory?: ServiceType;
+  citations?: ChatCitation[];
+  grounded?: boolean;
+  timestamp: string;
+}
+
+export interface ServiceLogEntry {
+  id: string;
+  createdAt: string;
+  applicantType: 'entrepreneur' | 'citizen' | 'officer_assisted';
+  assistedTargetType?: 'entrepreneur' | 'citizen';
+  otopCode?: string;
+  contactNameMasked: string;
+  phoneMasked: string;
+  districtCode: string;
+  districtNameTh: string;
+  serviceCategory: ServiceType;
+  serviceTitleTh: string;
+  chatSummary: string;
+  messageCount: number;
+  handledByOfficerId?: string;
+  handledByOfficerName?: string;
+  pdpaConsentAt: string;
+  sheetSyncStatus: 'synced_local_mirror' | 'synced_google_sheet' | 'pending_sheet_webhook';
+}
+
+export interface DistrictDashboardRow {
+  districtCode: string;
+  districtNameTh: string;
+  totalSessions: number;
+  entrepreneurCount: number;
+  citizenCount: number;
+  officerAssistedCount: number;
+  byService: Record<ServiceType, number>;
+}
+

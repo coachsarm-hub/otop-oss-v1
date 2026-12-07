@@ -110,9 +110,17 @@ export function ServiceRequestView({
   const [errorMsg, setErrorMsg] = useState('');
   const [createdReq, setCreatedReq] = useState<ServiceRequest | null>(null);
 
+  const isApplicant =
+    Boolean(token && currentUser) &&
+    (currentUser?.role === 'entrepreneur' ||
+      (currentUser?.role === 'public' && currentUser?.applicantType === 'citizen'));
+
   useEffect(() => {
     if (!token || currentUser?.role !== 'entrepreneur') {
       setEnterprises([]);
+      if (currentUser?.assignedDistrictCode) {
+        setDistrictCode(currentUser.assignedDistrictCode);
+      }
       return;
     }
     setLoadingEnt(true);
@@ -129,7 +137,7 @@ export function ServiceRequestView({
         setErrorMsg(err instanceof Error ? err.message : 'ไม่สามารถโหลดข้อมูลกิจการได้');
       })
       .finally(() => setLoadingEnt(false));
-  }, [token, currentUser?.role]);
+  }, [token, currentUser?.id, currentUser?.role]);
 
   const handleFilePick = (e: React.ChangeEvent<HTMLInputElement>) => {
     setErrorMsg('');
@@ -151,7 +159,7 @@ export function ServiceRequestView({
   };
 
   const handleSubmit = async (asDraft: boolean) => {
-    if (!token || currentUser?.role !== 'entrepreneur') {
+    if (!isApplicant || !token) {
       onOpenAuth();
       return;
     }
@@ -260,14 +268,16 @@ export function ServiceRequestView({
         </div>
       )}
 
-      {/* Auth Gate for Entrepreneur */}
-      {currentUser?.role !== 'entrepreneur' ? (
+      {/* Auth Gate for Open Applicants (Entrepreneur or Citizen) */}
+      {!isApplicant ? (
         <div className="bg-[#FFFDF9] border border-[#DFD3C3] rounded-xl p-6 space-y-4">
           <h2 className="font-display text-lg font-semibold text-[#1B2A4A]">
-            กรุณายืนยันตัวตนด้วยบัญชีผู้ประกอบการก่อนยื่นคำขอ
+            ยืนยันตัวตนผู้ขอใช้บริการก่อนยื่นคำขอ (เปิดให้ทุกคนเข้าใช้งานได้)
           </h2>
           <p className="text-sm text-[#3D4A61] leading-relaxed">
-            ระบบตรวจสิทธิ์ฝั่งเซิร์ฟเวอร์กำหนดให้เฉพาะบัญชีผู้ประกอบการที่ผูกกับกิจการที่ยืนยันแล้วเท่านั้นจึงจะสร้างคำขอรับบริการได้
+            ท่านสามารถลงทะเบียนเข้าใช้งานได้ทันที โดยเลือกเป็น <strong>ผู้ประกอบการ OTOP</strong>{' '}
+            (กรอกเลขผู้ประกอบการ OTOP + ชื่อ-สกุล + เบอร์โทร) หรือ <strong>ประชาชนทั่วไป</strong>{' '}
+            (กรอกชื่อ-สกุล + เบอร์โทร)
             {currentUser
               ? ` (ขณะนี้ท่านเข้าสู่ระบบในบทบาท "${currentUser.roleLabelTh}")`
               : ''}
@@ -277,7 +287,7 @@ export function ServiceRequestView({
             onClick={onOpenAuth}
             className="px-5 py-2.5 rounded-lg bg-[#B84A24] hover:bg-[#9C3D1C] text-[#FFFDF9] text-sm font-semibold cursor-pointer"
           >
-            เลือกบัญชีผู้ประกอบการตัวอย่างเพื่อทดสอบยื่นคำขอ
+            กรอกข้อมูลผู้ขอใช้บริการเพื่อเริ่มยื่นคำขอ
           </button>
         </div>
       ) : (
@@ -298,28 +308,37 @@ export function ServiceRequestView({
           )}
 
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <div>
-              <label htmlFor="ent-select" className="block text-sm font-semibold text-[#1B2A4A] mb-1.5">
-                กิจการที่ยืนยันและผูกกับบัญชี
-              </label>
-              <select
-                id="ent-select"
-                value={enterpriseId}
-                disabled={loadingEnt}
-                onChange={(e) => {
-                  setEnterpriseId(e.target.value);
-                  const found = enterprises.find((x) => x.id === e.target.value);
-                  if (found) setDistrictCode(found.districtCode);
-                }}
-                className="w-full px-3.5 py-2.5 rounded-lg border border-[#DFD3C3] bg-[#FAF6EE] text-sm text-[#1B2A4A]"
-              >
-                {enterprises.map((ent) => (
-                  <option key={ent.id} value={ent.id}>
-                    {ent.nameTh} ({ent.registrationCode})
-                  </option>
-                ))}
-              </select>
-            </div>
+            {currentUser?.role === 'entrepreneur' ? (
+              <div>
+                <label htmlFor="ent-select" className="block text-sm font-semibold text-[#1B2A4A] mb-1.5">
+                  กิจการผู้ประกอบการ OTOP ที่ผูกกับบัญชี
+                </label>
+                <select
+                  id="ent-select"
+                  value={enterpriseId}
+                  disabled={loadingEnt}
+                  onChange={(e) => {
+                    setEnterpriseId(e.target.value);
+                    const found = enterprises.find((x) => x.id === e.target.value);
+                    if (found) setDistrictCode(found.districtCode);
+                  }}
+                  className="w-full px-3.5 py-2.5 rounded-lg border border-[#DFD3C3] bg-[#FAF6EE] text-sm text-[#1B2A4A]"
+                >
+                  {enterprises.map((ent) => (
+                    <option key={ent.id} value={ent.id}>
+                      {ent.nameTh} ({ent.registrationCode})
+                      {!ent.verified ? ' · รอยืนยันทะเบียน' : ''}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            ) : (
+              <div className="p-3 rounded-lg border border-[#DFD3C3] bg-[#FAF6EE] text-sm text-[#1B2A4A]">
+                <div className="text-xs text-[#646D7A]">ผู้ขอรับบริการ (ประชาชนทั่วไป)</div>
+                <div className="font-semibold mt-0.5">{currentUser?.displayName}</div>
+                <div className="text-xs text-[#646D7A]">{currentUser?.phoneMasked}</div>
+              </div>
+            )}
 
             <div>
               <label htmlFor="dist-select" className="block text-sm font-semibold text-[#1B2A4A] mb-1.5">

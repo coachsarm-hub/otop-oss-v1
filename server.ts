@@ -5,6 +5,7 @@ import crypto from 'crypto';
 import { createServer as createViteServer } from 'vite';
 import {
   KALASIN_DISTRICTS,
+  OTOP_PRODUCT_CATEGORIES,
   ROLE_LABELS,
   SERVICE_CATALOG,
   STATUS_TRANSITIONS,
@@ -13,25 +14,46 @@ import {
   enterprisesStore,
   generateStagingDryRunReport,
   knowledgeStore,
+  otopProductsStore,
   requestsStore,
   usersStore,
 } from './server/store.ts';
 import {
+  PORTAL_ALLOWED_ROLES,
   canAccessKnowledgeDoc,
   canAccessRequest,
   canProcessRequest,
   canReadBusinessData,
+  claimFirstRunOfficerPassword,
+  clearFailedLoginAttempts,
+  createHumanChallenge,
   createMfaChallenge,
+  isApplicantUser,
+  isLoginLocked,
+  isOfficerCredentialConfigured,
+  issueDirectApplicantSession,
+  maskPhoneNumber,
   rateLimitMiddleware,
+  recordFailedLoginAttempt,
+  registerOrResolveApplicant,
   resolveSessionUser,
   revokeSessionToken,
   sanitizeAttachmentMeta,
   verifyMfaAndIssueSession,
+  verifyOfficerPassword,
+  type PortalKey,
 } from './server/rbac.ts';
-import { queryApprovedKnowledgeRag } from './server/rag.ts';
+import { chatWithApprovedKnowledge, queryApprovedKnowledgeRag } from './server/rag.ts';
+import {
+  appendServiceLogToSheetMirror,
+  getGoogleSheetBlueprintSnapshot,
+  serviceLogsStore,
+} from './server/sheetsAdapter.ts';
 import type {
+  DistrictDashboardRow,
   KnowledgeAccessLevel,
   RequestStatus,
+  ServiceLogEntry,
   ServiceRequest,
   ServiceType,
   UserRole,
@@ -45,9 +67,16 @@ async function startServer() {
   app.use(express.json({ limit: '1mb' }));
 
   // Basic security headers (preserving iframe embedding compatibility for AI Studio preview)
-  app.use((_req, res, next) => {
+  app.use((req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    if (
+      req.path.startsWith('/staff/') ||
+      req.path.startsWith('/admin/') ||
+      req.path.startsWith('/api/auth/portal/')
+    ) {
+      res.setHeader('X-Robots-Tag', 'noindex, nofollow, noarchive');
+    }
     next();
   });
 
@@ -60,10 +89,11 @@ async function startServer() {
       roles: ROLE_LABELS,
       officialContactNotice: {
         officeName: 'สำนักงานพัฒนาชุมชนจังหวัดกาฬสินธุ์ (OTOP One Stop Service)',
-        addressStatus: 'รอยืนยันที่ตั้งจุดบริการทางการ',
-        phoneStatus: 'รอยืนยันหมายเลขโทรศัพท์ทางการ',
-        emailStatus: 'รอยืนยันอีเมลหน่วยงานทางการ',
-        officeHoursStatus: 'รอยืนยันเวลาทำการและเกณฑ์ SLA',
+        addressStatus:
+          'ศาลากลางจังหวัดกาฬสินธุ์ (หลังใหม่) ชั้น 3 ถนนเลี่ยงเมืองหัวคู ต.กาฬสินธุ์ อ.เมืองกาฬสินธุ์ จ.กาฬสินธุ์ 46000',
+        phoneStatus: '0-4381-1274 ต่อ 115 (โทรสาร 0-4381-1274)',
+        emailStatus: 'cddkalasin@gmail.com',
+        officeHoursStatus: 'วันจันทร์–ศุกร์ 08.30–16.30 น. (เกณฑ์ SLA รอยืนยัน)',
       },
       ohkShopBoundaryNotice: {
         separated: true,
@@ -76,38 +106,355 @@ async function startServer() {
     });
   });
 
-  // Dev sandbox accounts directory (non-production only, zero passwords)
-  app.get('/api/auth/sandbox-accounts', (_req, res) => {
+  // District officer directory ONLY (privileged roles are strictly omitted to prevent enumeration)
+  app.get('/api/auth/officer-directory', (_req, res) => {
     if (process.env.NODE_ENV === 'production') {
-      return res.status(403).json({ error: 'ปิดใช้งานบัญชีทดสอบในโหมด Production' });
+      return res.status(403).json({ error: 'ปิดใช้งานรายชื่อบัญชีทดสอบในโหมด Production' });
     }
     res.json({
-      accounts: usersStore.map((u) => ({
-        id: u.id,
-        displayName: u.displayName,
-        role: u.role,
-        roleLabelTh: u.roleLabelTh,
-        assignedDistrictCode: u.assignedDistrictCode,
-        allowedDistrictCodes: u.allowedDistrictCodes,
-        mfaRequired: u.mfaRequired,
-        active: u.active,
-      })),
+      officers: usersStore
+        .filter((u) => u.role === 'district_officer')
+        .map((u) => ({
+          id: u.id,
+          username: u.username,
+          displayName: u.displayName,
+          role: u.role,
+          roleLabelTh: u.roleLabelTh,
+          assignedDistrictCode: u.assignedDistrictCode,
+          allowedDistrictCodes: u.allowedDistrictCodes,
+        })),
     });
   });
 
-  app.post('/api/auth/challenge', rateLimitMiddleware(25, 60_000), (req, res) => {
-    const accountId = String(req.body?.accountId || '').trim();
-    const user = usersStore.find((u) => u.id === accountId && u.active);
-    if (!user) {
-      return res.status(404).json({ error: 'ไม่พบบัญชีที่เลือกหรือบัญชีถูกระงับการใช้งาน' });
+  app.get('/api/auth/officer-bootstrap-status', (_req, res) => {
+    res.json({ initialized: isOfficerCredentialConfigured() });
+  });
+
+  app.post('/api/auth/officer-bootstrap', rateLimitMiddleware(10, 60_000), (req, res) => {
+    const password = String(req.body?.password || '');
+    const result = claimFirstRunOfficerPassword(password);
+    if (!result.ok) {
+      return res.status(400).json({ error: result.error });
     }
+    appendAuditLog({
+      actorId: 'bootstrap',
+      actorName: 'ระบบตั้งค่ารหัสผ่านเจ้าหน้าที่ครั้งแรก',
+      actorRole: 'system_admin',
+      action: 'OFFICER_CREDENTIAL_CLAIMED',
+      targetType: 'auth',
+      targetId: 'scrypt-credential',
+      outcome: 'SUCCESS',
+      detail: 'ตั้งค่ารหัสผ่านเจ้าหน้าที่สำหรับโหมดพัฒนาด้วย scrypt เรียบร้อย',
+    });
+    return res.json({ ok: true });
+  });
+
+  // Server-generated arithmetic human challenge ("ไม่ใช่หุ่นยนต์")
+  app.get('/api/security/human-challenge', rateLimitMiddleware(60, 60_000), (_req, res) => {
+    return res.json(createHumanChallenge());
+  });
+
+  // Exact OTOP Code -> Enterprise Name & District Lookup (never exposes personal PII or full list)
+  app.post('/api/lookup/otop', rateLimitMiddleware(40, 60_000), (req, res) => {
+    const cleanCode = String(req.body?.otopCode || '').trim().toUpperCase();
+    if (cleanCode.length < 4 || cleanCode.length > 40) {
+      return res.status(400).json({ error: 'กรุณากรอกเลขผู้ประกอบการ OTOP อย่างน้อย 4 ตัวอักษร' });
+    }
+    const matched = enterprisesStore.find(
+      (e) => e.registrationCode.toUpperCase() === cleanCode
+    );
+    if (!matched) {
+      return res.json({
+        found: false,
+        otopCode: cleanCode,
+        districtCode: null,
+        districtNameTh: null,
+        enterpriseNameTh: null,
+        verified: false,
+      });
+    }
+    return res.json({
+      found: true,
+      otopCode: matched.registrationCode,
+      districtCode: matched.districtCode,
+      districtNameTh: matched.districtNameTh,
+      enterpriseNameTh: matched.nameTh,
+      verified: matched.verified,
+    });
+  });
+
+  // Public OTOP Products Catalog Search (approved items only, linked externally to https://ohk-shop.com/)
+  app.get('/api/products/search', rateLimitMiddleware(60, 60_000), (req, res) => {
+    const q = String(req.query.q || '').trim().slice(0, 80).toLowerCase();
+    const districtCode = String(req.query.districtCode || '').trim();
+    const category = String(req.query.category || '').trim();
+
+    const filtered = otopProductsStore.filter((p) => {
+      if (p.status !== 'approved') return false;
+      if (districtCode && p.districtCode !== districtCode) return false;
+      if (category && p.category !== category) return false;
+      if (q) {
+        const haystack =
+          `${p.productNameTh} ${p.enterpriseNameTh} ${p.category} ${p.districtNameTh} ${p.description} ${p.otopCode}`.toLowerCase();
+        if (!haystack.includes(q)) return false;
+      }
+      return true;
+    });
+
+    return res.json({
+      total: filtered.length,
+      products: filtered.slice(0, 20),
+      categories: OTOP_PRODUCT_CATEGORIES,
+      externalShopBaseUrl: 'https://ohk-shop.com/',
+    });
+  });
+
+  // Direct Applicant Entry (PDPA Consent + Human Challenge -> Direct 4-Service Chat Session)
+  app.post('/api/auth/applicant/direct', rateLimitMiddleware(25, 60_000), (req, res) => {
+    const result = issueDirectApplicantSession({
+      applicantType: req.body?.applicantType === 'citizen' ? 'citizen' : 'entrepreneur',
+      otopCode: req.body?.otopCode,
+      fullName: String(req.body?.fullName || ''),
+      phone: req.body?.phone ? String(req.body.phone) : undefined,
+      districtCode: String(req.body?.districtCode || ''),
+      pdpaConsent: Boolean(req.body?.pdpaConsent),
+      humanChallengeId: String(req.body?.humanChallengeId || ''),
+      humanAnswer: String(req.body?.humanAnswer || ''),
+    });
+    if (!result.ok) {
+      return res.status(400).json({ error: result.error });
+    }
+    return res.json({
+      token: result.token,
+      user: result.user,
+      districtNameTh: result.districtNameTh,
+      enterpriseNameTh: result.enterpriseNameTh,
+      expiresAt: result.expiresAt,
+    });
+  });
+
+  // Officer-scoped enterprise picker for assisting existing entrepreneurs
+  app.get('/api/officer/enterprises', (req, res) => {
+    const user = resolveSessionUser(req);
+    if (
+      !user ||
+      !['district_officer', 'provincial_officer', 'central_officer'].includes(user.role)
+    ) {
+      return res.status(403).json({ error: 'ไม่มีสิทธิ์เข้าถึงรายชื่อผู้ประกอบการสำหรับเจ้าหน้าที่' });
+    }
+    const list = enterprisesStore
+      .filter((e) => {
+        if (user.role === 'district_officer') {
+          return Boolean(user.assignedDistrictCode && e.districtCode === user.assignedDistrictCode);
+        }
+        if (user.role === 'central_officer') {
+          return Boolean(user.allowedDistrictCodes?.includes(e.districtCode));
+        }
+        return true;
+      })
+      .map((e) => ({
+        id: e.id,
+        registrationCode: e.registrationCode,
+        nameTh: e.nameTh,
+        districtCode: e.districtCode,
+        districtNameTh: e.districtNameTh,
+        category: e.category,
+        verified: e.verified,
+      }));
+    return res.json({ enterprises: list });
+  });
+
+  // Open Applicant Sign-In Challenge (ผู้ประกอบการ OTOP หรือ ประชาชนทั่วไป)
+  app.post('/api/auth/applicant/challenge', rateLimitMiddleware(25, 60_000), (req, res) => {
+    const pdpaConsent = Boolean(req.body?.pdpaConsent);
+    if (!pdpaConsent) {
+      return res.status(400).json({
+        error: 'กรุณารับทราบและยินยอมการเก็บรวบรวมข้อมูลตามวัตถุประสงค์การให้บริการก่อนดำเนินการต่อ',
+      });
+    }
+
+    const applicantType =
+      req.body?.applicantType === 'citizen' ? 'citizen' : 'entrepreneur';
+    const resolved = registerOrResolveApplicant({
+      applicantType,
+      otopCode: req.body?.otopCode,
+      fullName: String(req.body?.fullName || ''),
+      phone: String(req.body?.phone || ''),
+      districtCode: String(req.body?.districtCode || ''),
+    });
+
+    if (!resolved.ok) {
+      return res.status(400).json({ error: resolved.error });
+    }
+
+    const challenge = createMfaChallenge(resolved.user);
+    return res.json({
+      challengeId: challenge.challengeId,
+      accountId: resolved.user.id,
+      displayName: resolved.user.displayName,
+      roleLabelTh: resolved.user.roleLabelTh,
+      enterpriseStatusNote: resolved.enterpriseStatusNote,
+      mfaRequired: false,
+      expiresInSeconds: challenge.expiresInSeconds,
+      sandboxCode: challenge.sandboxCode,
+    });
+  });
+
+  // District Officer Login Challenge ONLY (Public modal rejects privileged roles)
+  app.post('/api/auth/officer/challenge', rateLimitMiddleware(20, 60_000), (req, res) => {
+    if (!isOfficerCredentialConfigured()) {
+      return res.status(400).json({
+        error: 'กรุณาตั้งรหัสผ่านเจ้าหน้าที่สำหรับโหมดพัฒนาครั้งแรกก่อนเข้าสู่ระบบ',
+      });
+    }
+
+    const districtCode = String(req.body?.districtCode || '').trim();
+    const username = String(req.body?.username || '').trim().toLowerCase();
+    const password = String(req.body?.password || '');
+
+    const lockStatus = isLoginLocked(username);
+    if (lockStatus.locked) {
+      return res.status(429).json({
+        error: `บัญชีนี้ถูกระงับการเข้าสู่ระบบชั่วคราวเนื่องจากกรอกรหัสผิดเกินกำหนด กรุณารอ ${lockStatus.retryAfterSec} วินาที`,
+      });
+    }
+
+    const user = usersStore.find(
+      (u) => u.username?.toLowerCase() === username && u.active
+    );
+
+    if (!user || !verifyOfficerPassword(password)) {
+      const justLocked = recordFailedLoginAttempt(username);
+      appendAuditLog({
+        actorId: username || 'unknown',
+        actorName: username || 'ไม่ระบุชื่อผู้ใช้',
+        actorRole: 'anonymous',
+        action: justLocked ? 'OFFICER_LOGIN_LOCKED' : 'OFFICER_LOGIN_FAILED',
+        targetType: 'auth',
+        targetId: username || 'unknown',
+        outcome: 'DENIED',
+        detail: justLocked
+          ? 'ระงับบัญชีชั่วคราว 5 นาทีหลังกรอกรหัสผ่านเจ้าหน้าที่ผิด 5 ครั้ง'
+          : 'ชื่อผู้ใช้งานหรือรหัสผ่านเจ้าหน้าที่ไม่ถูกต้อง',
+      });
+      return res.status(401).json({ error: 'ชื่อผู้ใช้งานหรือรหัสผ่านไม่ถูกต้อง' });
+    }
+
+    // Strict isolation: public modal allows ONLY district_officer
+    if (user.role !== 'district_officer') {
+      appendAuditLog({
+        actorId: user.id,
+        actorName: user.displayName,
+        actorRole: user.role,
+        action: 'PRIVILEGED_PORTAL_REQUIRED',
+        targetType: 'auth',
+        targetId: 'public_district_login',
+        outcome: 'DENIED',
+        detail: `ปฏิเสธการเข้าสู่ระบบผ่านหน้าสาธารณะ: บัญชี ${user.username} (${user.role}) ต้องเข้าสู่ระบบผ่านลิงก์เฉพาะสายงานเท่านั้น`,
+      });
+      return res.status(403).json({
+        error: 'ช่องทางนี้สำหรับเจ้าหน้าที่ประจำอำเภอเท่านั้น กรุณาเข้าสู่ระบบผ่านลิงก์เฉพาะสายงานของท่าน',
+      });
+    }
+
+    if (!districtCode || user.assignedDistrictCode !== districtCode) {
+      appendAuditLog({
+        actorId: user.id,
+        actorName: user.displayName,
+        actorRole: user.role,
+        action: 'OFFICER_DISTRICT_SCOPE_DENIED',
+        targetType: 'auth',
+        targetId: districtCode || 'none',
+        outcome: 'DENIED',
+        detail: `ปฏิเสธการเข้าสู่ระบบ: บัญชี ${user.username} มีสิทธิ์เฉพาะอำเภอ ${user.assignedDistrictCode} ไม่ตรงกับอำเภอที่เลือก (${districtCode})`,
+      });
+      return res.status(403).json({
+        error: `บัญชีของท่านไม่มีสิทธิ์เข้าใช้งานในอำเภอที่เลือก (ได้รับมอบหมายเฉพาะรหัสอำเภอ ${user.assignedDistrictCode})`,
+      });
+    }
+
+    clearFailedLoginAttempts(username);
     const challenge = createMfaChallenge(user);
     return res.json({
       challengeId: challenge.challengeId,
       accountId: user.id,
       displayName: user.displayName,
       roleLabelTh: user.roleLabelTh,
-      mfaRequired: user.mfaRequired,
+      mfaRequired: true,
+      expiresInSeconds: challenge.expiresInSeconds,
+      sandboxCode: challenge.sandboxCode,
+    });
+  });
+
+  // Separated Dedicated Staff Portal Login (Approach 2: province / editorial / admin)
+  app.post('/api/auth/portal/:portalKey/challenge', rateLimitMiddleware(15, 60_000), (req, res) => {
+    const portalKey = String(req.params.portalKey || '').trim() as PortalKey;
+    if (!PORTAL_ALLOWED_ROLES[portalKey]) {
+      return res.status(404).json({ error: 'ไม่พบพอร์ทัลเข้าสู่ระบบที่ระบุ' });
+    }
+
+    if (!isOfficerCredentialConfigured()) {
+      return res.status(400).json({
+        error: 'กรุณาตั้งรหัสผ่านเจ้าหน้าที่สำหรับโหมดพัฒนาครั้งแรกก่อนเข้าสู่ระบบ',
+      });
+    }
+
+    const username = String(req.body?.username || '').trim().toLowerCase();
+    const password = String(req.body?.password || '');
+
+    const lockStatus = isLoginLocked(username);
+    if (lockStatus.locked) {
+      return res.status(429).json({
+        error: `บัญชีนี้ถูกระงับชั่วคราวเนื่องจากกรอกรหัสผิดเกินกำหนด กรุณารอ ${lockStatus.retryAfterSec} วินาที`,
+      });
+    }
+
+    const user = usersStore.find(
+      (u) => u.username?.toLowerCase() === username && u.active
+    );
+
+    if (!user || !verifyOfficerPassword(password)) {
+      const justLocked = recordFailedLoginAttempt(username);
+      appendAuditLog({
+        actorId: username || 'unknown',
+        actorName: username || 'ไม่ระบุชื่อผู้ใช้',
+        actorRole: 'anonymous',
+        action: justLocked ? 'PORTAL_LOGIN_LOCKED' : 'PORTAL_LOGIN_FAILED',
+        targetType: 'auth',
+        targetId: portalKey,
+        outcome: 'DENIED',
+        detail: justLocked
+          ? `ระงับบัญชี ${username} ชั่วคราว 5 นาทีที่พอร์ทัล ${portalKey}`
+          : `เข้าสู่ระบบไม่สำเร็จที่พอร์ทัล ${portalKey}`,
+      });
+      return res.status(401).json({ error: 'ชื่อผู้ใช้งานหรือรหัสผ่านไม่ถูกต้อง' });
+    }
+
+    const allowedRoles = PORTAL_ALLOWED_ROLES[portalKey];
+    if (!allowedRoles.includes(user.role)) {
+      appendAuditLog({
+        actorId: user.id,
+        actorName: user.displayName,
+        actorRole: user.role,
+        action: 'PORTAL_ROLE_SCOPE_DENIED',
+        targetType: 'auth',
+        targetId: portalKey,
+        outcome: 'DENIED',
+        detail: `ปฏิเสธสิทธิ์: บัญชี ${user.username} (${user.role}) ไม่มีสิทธิ์เข้าใช้งานผ่านพอร์ทัล ${portalKey}`,
+      });
+      return res.status(403).json({
+        error: 'บัญชีของท่านไม่มีสิทธิ์เข้าใช้งานผ่านลิงก์เฉพาะสายงานนี้',
+      });
+    }
+
+    clearFailedLoginAttempts(username);
+    const challenge = createMfaChallenge(user);
+    return res.json({
+      challengeId: challenge.challengeId,
+      accountId: user.id,
+      displayName: user.displayName,
+      roleLabelTh: user.roleLabelTh,
+      mfaRequired: true,
       expiresInSeconds: challenge.expiresInSeconds,
       sandboxCode: challenge.sandboxCode,
     });
@@ -169,12 +516,12 @@ async function startServer() {
     });
   });
 
-  // Entrepreneur linked enterprises (deny-by-default)
+  // Applicant linked enterprises (supports both verified & pending-verification entrepreneurs + citizen applicants)
   app.get('/api/enterprises/mine', (req, res) => {
     const user = resolveSessionUser(req);
-    if (!user || user.role !== 'entrepreneur') {
+    if (!user || !isApplicantUser(user)) {
       return res.status(403).json({
-        error: 'เฉพาะผู้ประกอบการที่ยืนยันตัวตนแล้วเท่านั้นจึงจะเข้าถึงข้อมูลกิจการของตนได้',
+        error: 'เฉพาะผู้ขอใช้บริการที่ยืนยันตัวตนแล้วเท่านั้นจึงจะเข้าถึงข้อมูลนี้ได้',
       });
     }
     const list = enterprisesStore.filter((e) => e.ownerUserId === user.id);
@@ -219,10 +566,12 @@ async function startServer() {
   app.post('/api/requests', rateLimitMiddleware(20, 60_000), (req, res) => {
     const user = resolveSessionUser(req);
     if (!user) {
-      return res.status(401).json({ error: 'กรุณาเข้าสู่ระบบผู้ประกอบการก่อนยื่นคำขอ' });
+      return res.status(401).json({ error: 'กรุณายืนยันตัวตนผู้ขอใช้บริการก่อนยื่นคำขอ' });
     }
-    if (user.role !== 'entrepreneur') {
-      return res.status(403).json({ error: 'เฉพาะบัญชีผู้ประกอบการเท่านั้นที่สามารถยื่นคำขอรับบริการได้' });
+    if (!isApplicantUser(user)) {
+      return res.status(403).json({
+        error: 'เฉพาะผู้ขอใช้บริการ (ผู้ประกอบการ OTOP หรือประชาชนทั่วไป) เท่านั้นที่สามารถยื่นคำขอรับบริการได้',
+      });
     }
 
     const serviceType = req.body?.serviceType as ServiceType;
@@ -230,15 +579,26 @@ async function startServer() {
       return res.status(400).json({ error: 'ประเภทบริการไม่ถูกต้อง' });
     }
 
-    const enterpriseId = String(req.body?.enterpriseId || '').trim();
-    const enterprise = enterprisesStore.find(
-      (e) => e.id === enterpriseId && e.ownerUserId === user.id && e.verified
-    );
-    if (!enterprise) {
-      return res.status(403).json({ error: 'ไม่พบกิจการที่ยืนยันและผูกกับบัญชีของท่าน' });
+    let resolvedEnterpriseId = 'citizen-applicant';
+    let resolvedEnterpriseName = `ประชาชนทั่วไป (${user.displayName})`;
+    let defaultDistrictCode = user.assignedDistrictCode || '4601';
+
+    if (user.role === 'entrepreneur') {
+      const enterpriseId = String(req.body?.enterpriseId || '').trim();
+      const enterprise = enterprisesStore.find(
+        (e) => e.id === enterpriseId && e.ownerUserId === user.id
+      );
+      if (!enterprise) {
+        return res.status(403).json({ error: 'ไม่พบกิจการที่ผูกกับบัญชีผู้ประกอบการของท่าน' });
+      }
+      resolvedEnterpriseId = enterprise.id;
+      resolvedEnterpriseName = enterprise.verified
+        ? enterprise.nameTh
+        : `${enterprise.nameTh} [รอยืนยันทะเบียน]`;
+      defaultDistrictCode = enterprise.districtCode;
     }
 
-    const districtCode = String(req.body?.districtCode || enterprise.districtCode).trim();
+    const districtCode = String(req.body?.districtCode || defaultDistrictCode).trim();
     const district = KALASIN_DISTRICTS.find((d) => d.code === districtCode);
     if (!district) {
       return res.status(400).json({ error: 'รหัสอำเภอไม่อยู่ใน 18 อำเภอของจังหวัดกาฬสินธุ์' });
@@ -292,8 +652,8 @@ async function startServer() {
       description,
       districtCode: district.code,
       districtNameTh: district.nameTh,
-      enterpriseId: enterprise.id,
-      enterpriseNameTh: enterprise.nameTh,
+      enterpriseId: resolvedEnterpriseId,
+      enterpriseNameTh: resolvedEnterpriseName,
       ownerUserId: user.id,
       status: initialStatus,
       slaLabel: 'รอยืนยันเกณฑ์ SLA จากจังหวัด',
@@ -353,16 +713,16 @@ async function startServer() {
       });
     }
 
-    // Entrepreneur may only submit own draft or respond to รอข้อมูลเพิ่มเติม -> รอตรวจสอบ
-    if (user.role === 'entrepreneur') {
+    // Applicant (entrepreneur or citizen) may only submit own draft or respond to รอข้อมูลเพิ่มเติม -> รอตรวจสอบ
+    if (isApplicantUser(user)) {
       if (target.ownerUserId !== user.id) {
-        return res.status(403).json({ error: 'ไม่มีสิทธิ์แก้ไขคำขอของผู้ประกอบการรายอื่น' });
+        return res.status(403).json({ error: 'ไม่มีสิทธิ์แก้ไขคำขอของผู้ขอใช้บริการรายอื่น' });
       }
-      const entAllowed =
+      const applicantAllowed =
         (target.status === 'ฉบับร่าง' && toStatus === 'ส่งคำขอแล้ว') ||
         (target.status === 'รอข้อมูลเพิ่มเติม' && toStatus === 'รอตรวจสอบ');
-      if (!entAllowed) {
-        return res.status(403).json({ error: 'ผู้ประกอบการไม่มีสิทธิ์เปลี่ยนสถานะนี้' });
+      if (!applicantAllowed) {
+        return res.status(403).json({ error: 'ผู้ขอใช้บริการไม่มีสิทธิ์เปลี่ยนสถานะนี้' });
       }
     } else if (!canProcessRequest(user, target)) {
       appendAuditLog({
@@ -449,7 +809,7 @@ async function startServer() {
       return res.status(400).json({ error: 'ข้อความต้องมีความยาว 2 ถึง 1,000 ตัวอักษร' });
     }
     const internalOnly =
-      user.role !== 'entrepreneur' && Boolean(req.body?.internalOnly);
+      !isApplicantUser(user) && Boolean(req.body?.internalOnly);
 
     const createdAt = new Date().toISOString();
     target.comments.push({
@@ -479,8 +839,8 @@ async function startServer() {
 
   app.post('/api/requests/:id/evaluate', (req, res) => {
     const user = resolveSessionUser(req);
-    if (!user || user.role !== 'entrepreneur') {
-      return res.status(403).json({ error: 'เฉพาะผู้ประกอบการเจ้าของคำขอเท่านั้นที่ประเมินได้' });
+    if (!user || !isApplicantUser(user)) {
+      return res.status(403).json({ error: 'เฉพาะผู้ขอใช้บริการเจ้าของคำขอเท่านั้นที่ประเมินได้' });
     }
     const target = requestsStore.find((r) => r.id === req.params.id);
     if (!target || target.ownerUserId !== user.id) {
@@ -702,10 +1062,252 @@ async function startServer() {
     }
   });
 
+  // 4-Service Grounded Chatbot Endpoint
+  app.post('/api/chat/message', rateLimitMiddleware(20, 60_000), async (req, res) => {
+    const user = resolveSessionUser(req);
+    if (!user) {
+      return res.status(401).json({
+        error: 'กรุณายืนยันตัวตนผู้ขอใช้บริการหรือเข้าสู่ระบบเจ้าหน้าที่ก่อนเริ่มสนทนาในแชทบอต',
+      });
+    }
+    const message = String(req.body?.message || '').trim();
+    const serviceCategory = (req.body?.serviceCategory || 'all') as ServiceType | 'all';
+    const rawHistory = Array.isArray(req.body?.history) ? req.body.history : [];
+    const history = rawHistory
+      .filter(
+        (h: unknown): h is { sender: 'user' | 'bot'; text: string } =>
+          Boolean(h) &&
+          typeof h === 'object' &&
+          ((h as { sender?: string }).sender === 'user' ||
+            (h as { sender?: string }).sender === 'bot') &&
+          typeof (h as { text?: string }).text === 'string'
+      )
+      .slice(-8);
+
+    if (message.length < 2 || message.length > 1000) {
+      return res.status(400).json({ error: 'กรุณาพิมพ์ข้อความคำถาม 2 ถึง 1,000 ตัวอักษร' });
+    }
+
+    try {
+      const result = await chatWithApprovedKnowledge({
+        message,
+        serviceCategory,
+        history,
+        user,
+      });
+      return res.json(result);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg === 'MISSING_GEMINI_API_KEY') {
+        return res.status(503).json({
+          error:
+            'ยังไม่ได้ตั้งค่า GEMINI_API_KEY ใน Settings > Secrets สำหรับแชทบอต AI ท่านยังสามารถเลือกอ่านคู่มืออ้างอิงที่ผ่านการอนุมัติ และกด "จบการสนทนาและบันทึกการใช้บริการ" เพื่อเก็บสถิติเข้าแดชบอร์ดได้ตามปกติ',
+        });
+      }
+      console.error('[Chat Error]', msg);
+      return res.status(500).json({
+        error: 'ไม่สามารถประมวลผลคำตอบจากบริการ AI ได้ในขณะนี้ กรุณาลองใหม่อีกครั้ง',
+      });
+    }
+  });
+
+  // Complete Service Chat & Write to Service_Logs (Google Sheet Mirror)
+  app.post('/api/chat/complete', rateLimitMiddleware(20, 60_000), async (req, res) => {
+    const user = resolveSessionUser(req);
+    if (!user) {
+      return res.status(401).json({ error: 'กรุณายืนยันตัวตนก่อนบันทึกการใช้บริการ' });
+    }
+
+    const serviceCategory = String(req.body?.serviceCategory || '') as ServiceType;
+    if (!SERVICE_CATALOG[serviceCategory]) {
+      return res.status(400).json({ error: 'กรุณาเลือกประเภทบริการให้ถูกต้องทั้ง 4 ด้าน' });
+    }
+
+    const requestedDistrict = String(
+      req.body?.districtCode || user.assignedDistrictCode || ''
+    ).trim();
+    const effectiveDistrictCode =
+      user.role === 'district_officer' && user.assignedDistrictCode
+        ? user.assignedDistrictCode
+        : requestedDistrict;
+
+    const district = KALASIN_DISTRICTS.find((d) => d.code === effectiveDistrictCode);
+    if (!district) {
+      return res.status(400).json({ error: 'กรุณาระบุอำเภอภายใน 18 อำเภอของจังหวัดกาฬสินธุ์' });
+    }
+
+    const chatSummary = String(req.body?.chatSummary || '').trim();
+    if (chatSummary.length < 4 || chatSummary.length > 600) {
+      return res.status(400).json({ error: 'กรุณาระบุสรุปเรื่องที่ขอรับคำปรึกษา (4–600 ตัวอักษร)' });
+    }
+
+    const isOfficer = ['district_officer', 'provincial_officer', 'central_officer'].includes(
+      user.role
+    );
+    const assistedTargetType =
+      isOfficer && req.body?.assistedTargetType === 'citizen'
+        ? 'citizen'
+        : isOfficer
+          ? 'entrepreneur'
+          : undefined;
+
+    const rawContactName = String(req.body?.contactName || user.displayName || 'ผู้รับบริการ').trim();
+    const visibleName = rawContactName.slice(0, Math.min(12, rawContactName.length));
+    const contactNameMasked = `${visibleName}***`;
+
+    const rawPhone = String(req.body?.phone || '').trim();
+    const phoneMasked = rawPhone ? maskPhoneNumber(rawPhone) : user.phoneMasked || 'ไม่ระบุ';
+
+    const cleanOtopCode = req.body?.otopCode
+      ? String(req.body.otopCode).trim().toUpperCase()
+      : user.otopRegistrationCode;
+
+    const entry: ServiceLogEntry = {
+      id: `LOG-2569-${String(serviceLogsStore.length + 1).padStart(3, '0')}`,
+      createdAt: new Date().toISOString(),
+      applicantType: isOfficer
+        ? 'officer_assisted'
+        : user.applicantType === 'citizen'
+          ? 'citizen'
+          : 'entrepreneur',
+      assistedTargetType,
+      otopCode: cleanOtopCode,
+      contactNameMasked,
+      phoneMasked,
+      districtCode: district.code,
+      districtNameTh: district.nameTh,
+      serviceCategory,
+      serviceTitleTh: SERVICE_CATALOG[serviceCategory].titleTh,
+      chatSummary,
+      messageCount: Math.max(1, Math.min(100, Number(req.body?.messageCount || 1))),
+      handledByOfficerId: isOfficer ? user.id : undefined,
+      handledByOfficerName: isOfficer ? user.displayName : undefined,
+      pdpaConsentAt: new Date().toISOString(),
+      sheetSyncStatus: 'synced_local_mirror',
+    };
+
+    const saved = await appendServiceLogToSheetMirror(entry);
+
+    appendAuditLog({
+      actorId: user.id,
+      actorName: user.displayName,
+      actorRole: user.role,
+      action: 'SERVICE_CHAT_LOGGED',
+      targetType: 'rag',
+      targetId: saved.id,
+      outcome: 'SUCCESS',
+      detail: `บันทึกการใช้บริการ ${saved.serviceTitleTh} อ.${saved.districtNameTh} ลง Service_Logs (${saved.sheetSyncStatus})`,
+    });
+
+    return res.status(201).json({ log: saved });
+  });
+
+  // Super Admin / Admin / Officer District-Separated Dashboard Summary
+  app.get('/api/dashboard/summary', (req, res) => {
+    const user = resolveSessionUser(req);
+    if (
+      !user ||
+      !['super_admin', 'system_admin', 'provincial_officer', 'district_officer'].includes(
+        user.role
+      )
+    ) {
+      return res.status(403).json({
+        error: 'ไม่มีสิทธิ์เข้าถึงแดชบอร์ดสรุปผลการใช้บริการ (เฉพาะเจ้าหน้าที่และผู้ดูแลระบบ)',
+      });
+    }
+
+    const isDistrictScoped = user.role === 'district_officer';
+    const scopedDistrictCode = isDistrictScoped ? user.assignedDistrictCode || null : null;
+
+    const visibleDistricts = isDistrictScoped
+      ? KALASIN_DISTRICTS.filter((d) => d.code === scopedDistrictCode)
+      : KALASIN_DISTRICTS;
+
+    const scopedLogs = isDistrictScoped
+      ? serviceLogsStore.filter((l) => l.districtCode === scopedDistrictCode)
+      : serviceLogsStore;
+
+    const districts: DistrictDashboardRow[] = visibleDistricts.map((d) => {
+      const logs = scopedLogs.filter((l) => l.districtCode === d.code);
+      const byService: Record<ServiceType, number> = {
+        knowledge_product: 0,
+        standards_certification: 0,
+        benefits_funding: 0,
+        marketing_pr: 0,
+      };
+      let entrepreneurCount = 0;
+      let citizenCount = 0;
+      let officerAssistedCount = 0;
+
+      for (const l of logs) {
+        byService[l.serviceCategory] += 1;
+        if (l.applicantType === 'entrepreneur') entrepreneurCount += 1;
+        else if (l.applicantType === 'citizen') citizenCount += 1;
+        else if (l.applicantType === 'officer_assisted') officerAssistedCount += 1;
+      }
+
+      return {
+        districtCode: d.code,
+        districtNameTh: d.nameTh,
+        totalSessions: logs.length,
+        entrepreneurCount,
+        citizenCount,
+        officerAssistedCount,
+        byService,
+      };
+    });
+
+    const totals = districts.reduce(
+      (acc, row) => {
+        acc.totalSessions += row.totalSessions;
+        acc.entrepreneurCount += row.entrepreneurCount;
+        acc.citizenCount += row.citizenCount;
+        acc.officerAssistedCount += row.officerAssistedCount;
+        acc.byService.knowledge_product += row.byService.knowledge_product;
+        acc.byService.standards_certification += row.byService.standards_certification;
+        acc.byService.benefits_funding += row.byService.benefits_funding;
+        acc.byService.marketing_pr += row.byService.marketing_pr;
+        return acc;
+      },
+      {
+        totalSessions: 0,
+        entrepreneurCount: 0,
+        citizenCount: 0,
+        officerAssistedCount: 0,
+        byService: {
+          knowledge_product: 0,
+          standards_certification: 0,
+          benefits_funding: 0,
+          marketing_pr: 0,
+        } as Record<ServiceType, number>,
+      }
+    );
+
+    return res.json({
+      scopeMode: isDistrictScoped ? 'district_only' : 'province_all_18',
+      scopedDistrictCode,
+      totals,
+      districts,
+      recentLogs: scopedLogs.slice(0, 50),
+    });
+  });
+
+  // Google Sheet 5-Tab Blueprint & Sync Snapshot (Super Admin / Admin / Provincial Officer)
+  app.get('/api/sheets/snapshot', (req, res) => {
+    const user = resolveSessionUser(req);
+    if (
+      !user ||
+      !['super_admin', 'system_admin', 'provincial_officer'].includes(user.role)
+    ) {
+      return res.status(403).json({ error: 'ไม่มีสิทธิ์ดูสถานะการเชื่อมต่อ Google Sheet' });
+    }
+    return res.json(getGoogleSheetBlueprintSnapshot());
+  });
+
   // Admin & Audit Routes (No automatic access to entrepreneur business requests!)
   app.get('/api/admin/users', (req, res) => {
     const user = resolveSessionUser(req);
-    if (!user || !['system_admin', 'provincial_officer'].includes(user.role)) {
+    if (!user || !['super_admin', 'system_admin', 'provincial_officer'].includes(user.role)) {
       return res.status(403).json({ error: 'ไม่มีสิทธิ์เข้าถึงรายชื่อบัญชีผู้ใช้' });
     }
     return res.json({ users: usersStore });
@@ -713,7 +1315,7 @@ async function startServer() {
 
   app.patch('/api/admin/users/:id/scope', (req, res) => {
     const user = resolveSessionUser(req);
-    if (!user || user.role !== 'system_admin') {
+    if (!user || !['super_admin', 'system_admin'].includes(user.role)) {
       return res.status(403).json({ error: 'เฉพาะผู้ดูแลระบบเท่านั้นที่ปรับปรุงสิทธิ์บัญชีได้' });
     }
     const target = usersStore.find((u) => u.id === req.params.id);
@@ -745,7 +1347,7 @@ async function startServer() {
 
   app.get('/api/admin/audit-logs', (req, res) => {
     const user = resolveSessionUser(req);
-    if (!user || !['system_admin', 'provincial_officer'].includes(user.role)) {
+    if (!user || !['super_admin', 'system_admin', 'provincial_officer'].includes(user.role)) {
       return res.status(403).json({ error: 'ไม่มีสิทธิ์เข้าถึงบันทึก Audit Log' });
     }
     return res.json({ logs: auditLogsStore });
@@ -753,7 +1355,7 @@ async function startServer() {
 
   app.post('/api/admin/staging-dry-run', (req, res) => {
     const user = resolveSessionUser(req);
-    if (!user || !['system_admin', 'provincial_officer'].includes(user.role)) {
+    if (!user || !['super_admin', 'system_admin', 'provincial_officer'].includes(user.role)) {
       return res.status(403).json({ error: 'ไม่มีสิทธิ์รันการตรวจสอบ Staging Import' });
     }
     const report = generateStagingDryRunReport();

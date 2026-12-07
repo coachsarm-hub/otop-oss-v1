@@ -18,6 +18,7 @@ import type {
   StagingDryRunReport,
   UserAccount,
 } from '../types/otop';
+import { AdminDashboardView } from './AdminDashboardView';
 
 interface OfficerWorkbenchProps {
   meta: MetaResponse | null;
@@ -44,7 +45,9 @@ export function OfficerWorkbench({
   token,
   onOpenAuth,
 }: OfficerWorkbenchProps) {
-  const [activeTab, setActiveTab] = useState<'requests' | 'content' | 'admin'>('requests');
+  const [activeTab, setActiveTab] = useState<'dashboard' | 'requests' | 'content' | 'admin'>(
+    'dashboard'
+  );
   const [requests, setRequests] = useState<ServiceRequest[]>([]);
   const [selectedReq, setSelectedReq] = useState<ServiceRequest | null>(null);
   const [districtFilter, setDistrictFilter] = useState('all');
@@ -75,8 +78,8 @@ export function OfficerWorkbench({
 
   useEffect(() => {
     if (!currentUser) return;
-    if (currentUser.role === 'system_admin') {
-      setActiveTab('admin');
+    if (currentUser.role === 'super_admin' || currentUser.role === 'system_admin') {
+      setActiveTab('dashboard');
     } else if (currentUser.role === 'content_editor') {
       setActiveTab('content');
     } else if (
@@ -129,27 +132,38 @@ export function OfficerWorkbench({
     }
   }, [selectedReq?.id, selectedReq?.status]);
 
-  if (!currentUser || !token || currentUser.role === 'entrepreneur') {
+  if (
+    !currentUser ||
+    !token ||
+    ![
+      'district_officer',
+      'provincial_officer',
+      'central_officer',
+      'content_editor',
+      'system_admin',
+      'super_admin',
+    ].includes(currentUser.role)
+  ) {
     return (
       <div className="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 py-12">
         <div className="bg-[#FFFDF9] border border-[#DFD3C3] rounded-xl p-8 space-y-4">
           <div className="flex items-center gap-2.5 text-[#882020]">
             <Lock className="w-5 h-5" />
             <h1 className="font-display text-xl font-bold text-[#1B2A4A]">
-              พื้นที่ปฏิบัติงานเจ้าหน้าที่และผู้ดูแลระบบ (Deny by Default)
+              พื้นที่ปฏิบัติงานเจ้าหน้าที่ประจำอำเภอ (Deny by Default)
             </h1>
           </div>
           <p className="text-sm text-[#3D4A61] leading-relaxed">
-            ระบบตรวจสอบบทบาทและขอบเขตอำเภอที่ฝั่งเซิร์ฟเวอร์ทุกครั้ง
-            กรุณาเข้าสู่ระบบด้วยบัญชีเจ้าหน้าที่อำเภอ เจ้าหน้าที่จังหวัด เจ้าหน้าที่ส่วนกลาง
-            ผู้ดูแลเนื้อหา หรือผู้ดูแลระบบ พร้อมผ่านขั้นตอนยืนยัน MFA
+            ระบบตรวจสอบอำเภอและสิทธิ์ที่ฝั่งเซิร์ฟเวอร์ทุกครั้ง
+            กรุณาเข้าสู่ระบบด้วยบัญชีเจ้าหน้าที่ประจำอำเภอ (18 อำเภอ) พร้อมผ่านขั้นตอนยืนยัน MFA
+            สำหรับเจ้าหน้าที่จังหวัด ส่วนกลาง ผู้ดูแลเนื้อหา หรือผู้ดูแลระบบ กรุณาเข้าใช้งานผ่านลิงก์พอร์ทัลเฉพาะสายงานที่ได้รับมอบหมาย
           </p>
           <button
             type="button"
             onClick={onOpenAuth}
             className="px-5 py-2.5 rounded-lg bg-[#1B2A4A] hover:bg-[#263B66] text-[#FFFDF9] text-sm font-semibold cursor-pointer"
           >
-            เลือกบทบาทเจ้าหน้าที่และยืนยัน MFA
+            เข้าสู่ระบบเจ้าหน้าที่ประจำอำเภอ (MFA)
           </button>
         </div>
       </div>
@@ -279,6 +293,17 @@ export function OfficerWorkbench({
         <div className="flex flex-wrap gap-1.5 bg-[#F2EADF] p-1 rounded-lg">
           <button
             type="button"
+            onClick={() => setActiveTab('dashboard')}
+            className={`px-3.5 py-1.5 rounded-md text-xs font-semibold cursor-pointer ${
+              activeTab === 'dashboard'
+                ? 'bg-[#FFFDF9] text-[#1B2A4A] shadow-sm'
+                : 'text-[#3D4A61] hover:text-[#1B2A4A]'
+            }`}
+          >
+            แดชบอร์ด 18 อำเภอ
+          </button>
+          <button
+            type="button"
             onClick={() => setActiveTab('requests')}
             className={`px-3.5 py-1.5 rounded-md text-xs font-semibold cursor-pointer ${
               activeTab === 'requests'
@@ -327,6 +352,11 @@ export function OfficerWorkbench({
           <CheckCircle2 className="w-4 h-4 text-[#B84A24] shrink-0" />
           <span>{successMsg}</span>
         </div>
+      )}
+
+      {/* TAB 0: 18-District Service Analytics Dashboard */}
+      {activeTab === 'dashboard' && (
+        <AdminDashboardView meta={meta} currentUser={currentUser} token={token} />
       )}
 
       {/* TAB 1: Scoped Requests */}
@@ -650,6 +680,46 @@ export function OfficerWorkbench({
       {/* TAB 3: User Management, 1442 Staging Dry-Run & Audit Logs */}
       {activeTab === 'admin' && (
         <div className="space-y-6">
+          {(currentUser.role === 'super_admin' || currentUser.role === 'system_admin') && (
+            <div className="bg-[#FFFDF9] border border-[#DFD3C3] rounded-xl p-6 space-y-3">
+              <h2 className="font-display text-base font-bold text-[#1B2A4A]">
+                ลิงก์เข้าสู่ระบบแยกตามสายงาน (Separated Staff Portals — 3 URLs, noindex)
+              </h2>
+              <p className="text-xs text-[#646D7A]">
+                ลิงก์เหล่านี้ไม่ปรากฏในเมนูสาธารณะ เพื่อป้องกันการเห็นรายชื่อบทบาทระดับสูงจากหน้าหลัก
+                และแยกการตรวจสอบสิทธิ์ตามแต่ละสายงาน
+              </p>
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+                {[
+                  {
+                    label: '1. เจ้าหน้าที่จังหวัด / ส่วนกลาง',
+                    path: '/staff/province',
+                    roles: 'provincial_officer, central_officer',
+                  },
+                  {
+                    label: '2. ผู้ดูแลเนื้อหาคลังความรู้',
+                    path: '/staff/editorial',
+                    roles: 'content_editor',
+                  },
+                  {
+                    label: '3. Admin / Super Admin',
+                    path: '/admin/console',
+                    roles: 'system_admin, super_admin',
+                  },
+                ].map((item) => (
+                  <div
+                    key={item.path}
+                    className="p-3.5 rounded-lg bg-[#FAF6EE] border border-[#DFD3C3] space-y-1.5"
+                  >
+                    <div className="font-semibold text-[#1B2A4A]">{item.label}</div>
+                    <div className="font-mono text-[#B84A24]">{item.path}</div>
+                    <div className="text-[11px] text-[#646D7A]">สิทธิ์: {item.roles}</div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
           {/* Staging Dry-Run Simulator for 1,442 rows */}
           <div className="bg-[#FFFDF9] border border-[#DFD3C3] rounded-xl p-6 space-y-4">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -753,7 +823,8 @@ export function OfficerWorkbench({
                         {u.active ? 'เปิดใช้งาน' : 'ระงับสิทธิ์'}
                       </div>
                     </div>
-                    {currentUser.role === 'system_admin' && u.id !== currentUser.id && (
+                    {(currentUser.role === 'super_admin' || currentUser.role === 'system_admin') &&
+                      u.id !== currentUser.id && (
                       <button
                         type="button"
                         onClick={() => handleToggleUser(u)}

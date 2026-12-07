@@ -62,8 +62,13 @@ export function TrackingView({
     }
   };
 
+  const isApplicant =
+    Boolean(token && currentUser) &&
+    (currentUser?.role === 'entrepreneur' ||
+      (currentUser?.role === 'public' && currentUser?.applicantType === 'citizen'));
+
   const loadMyRequests = async () => {
-    if (!token || currentUser?.role !== 'entrepreneur') {
+    if (!token || !isApplicant) {
       setMyRequests([]);
       setSelectedReq(null);
       return;
@@ -272,24 +277,24 @@ export function TrackingView({
         )}
       </section>
 
-      {/* Entrepreneur Detailed Tracking Section */}
+      {/* Applicant Detailed Tracking Section */}
       <section className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <h2 className="font-display text-xl font-bold text-[#1B2A4A]">
-            รายการคำขอของกิจการท่าน (สำหรับผู้ประกอบการที่ยืนยันตัวตน)
+            รายการคำขอของท่าน (ผู้ประกอบการ OTOP / ประชาชนทั่วไปที่ยืนยันตัวตนแล้ว)
           </h2>
-          {currentUser?.role !== 'entrepreneur' && (
+          {!isApplicant && (
             <button
               type="button"
               onClick={onOpenAuth}
               className="px-4 py-2 rounded-lg bg-[#B84A24] hover:bg-[#9C3D1C] text-[#FFFDF9] text-sm font-medium cursor-pointer"
             >
-              เข้าสู่ระบบผู้ประกอบการเพื่อดูรายละเอียดเต็ม
+              ยืนยันตัวตนผู้ขอใช้บริการเพื่อดูรายละเอียดเต็ม
             </button>
           )}
         </div>
 
-        {currentUser?.role === 'entrepreneur' && (
+        {isApplicant && (
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
             <div className="lg:col-span-4 space-y-2.5">
               {myRequests.length === 0 ? (
