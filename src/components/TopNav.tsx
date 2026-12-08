@@ -22,10 +22,9 @@ interface TopNavProps {
 
 const NAV_ITEMS: Array<{ id: AppRoute; label: string }> = [
   { id: 'landing', label: 'หน้าหลัก' },
-  { id: 'chat', label: 'แชทบริการ' },
+  { id: 'chat', label: 'เลือกบริการ' },
   { id: 'track', label: 'ติดตามสถานะ' },
   { id: 'knowledge', label: 'คลังความรู้' },
-  { id: 'workbench', label: 'เจ้าหน้าที่' },
 ];
 
 export function TopNav({ activeRoute, onNavigate, currentUser, onOpenAuth }: TopNavProps) {
@@ -38,19 +37,27 @@ export function TopNav({ activeRoute, onNavigate, currentUser, onOpenAuth }: Top
 
   return (
     <header className="sticky top-0 z-40 bg-[#FFFDF9]/95 backdrop-blur-sm border-b border-[#DFD3C3]">
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-8">
-        {/* Zone 1: Brand Logo */}
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-4 lg:gap-8">
+        {/* Zone 1: Brand Logo + Stacked Wordmark */}
         <button
           type="button"
           onClick={() => handleNav('landing')}
           aria-label="หน้าหลัก OTOP Kalasin One Stop Service"
-          className="flex items-center shrink-0 hover:opacity-90 transition-opacity cursor-pointer focus:outline-none"
+          className="flex items-center gap-2.5 shrink-0 hover:opacity-90 transition-opacity cursor-pointer focus:outline-none text-left"
         >
           <img
             src="/assets/aistudio/______OTOP________________________9c2319aa.png"
-            alt="OTOP Kalasin One Stop Service"
-            className="h-11 sm:h-12 w-auto object-contain"
+            alt="OTOP Kalasin"
+            className="h-10 sm:h-11 w-auto object-contain shrink-0"
           />
+          <span className="flex flex-col leading-tight">
+            <span className="font-display text-base sm:text-lg font-bold tracking-tight text-[#1B2A4A] whitespace-nowrap">
+              OTOP Kalasin
+            </span>
+            <span className="text-[11px] sm:text-xs font-medium tracking-wide text-[#882020] whitespace-nowrap">
+              One Stop Service
+            </span>
+          </span>
         </button>
 
         {/* Zone 2: 5 concise single-line text links */}

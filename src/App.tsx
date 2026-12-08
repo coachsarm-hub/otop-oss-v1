@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
-import { ExternalLink, Landmark, Mail, MapPin, Phone, Printer, X } from 'lucide-react';
+import { ExternalLink, Mail, MapPin, Phone, Printer, X } from 'lucide-react';
 import { api, type MetaResponse } from './lib/api';
+import { CddKalasinEmblem } from './components/KalasinEmblem';
 import type { KnowledgeDocument, ServiceType, UserAccount } from './types/otop';
 import { TopNav, type AppRoute } from './components/TopNav';
 import { AuthModal } from './components/AuthModal';
@@ -267,11 +268,21 @@ export default function App() {
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-6">
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
             {/* Official Agency & Address */}
-            <div className="lg:col-span-7 flex items-start gap-3.5">
-              <div className="w-11 h-11 rounded-lg bg-[#1B2A4A] text-[#FAF6EE] flex items-center justify-center shrink-0 mt-0.5">
-                <Landmark className="w-5 h-5" />
-              </div>
-              <div className="space-y-1.5">
+            <div className="lg:col-span-7 flex items-start gap-4">
+              <a
+                href="https://kalasin.cdd.go.th/"
+                target="_blank"
+                rel="noopener noreferrer"
+                aria-label="เว็บไซต์สำนักงานพัฒนาชุมชนจังหวัดกาฬสินธุ์"
+                className="shrink-0 hover:opacity-90 transition-opacity focus:outline-none"
+              >
+                <img
+                  src="/assets/aistudio/logo 01.png"
+                  alt="สำนักงานพัฒนาชุมชนจังหวัดกาฬสินธุ์"
+                  className="h-14 sm:h-16 w-auto object-contain"
+                />
+              </a>
+              <div className="space-y-1.5 pt-1">
                 <h2 className="font-display text-base sm:text-lg font-bold text-[#1B2A4A]">
                   สำนักงานพัฒนาชุมชนจังหวัดกาฬสินธุ์
                 </h2>
