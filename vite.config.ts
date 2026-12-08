@@ -7,7 +7,6 @@ import {VitePWA} from 'vite-plugin-pwa';
 
 export default defineConfig(() => {
   return {
-    base: '/OTOP-OSS-v1/',
     plugins: [
       react(),
       tailwindcss(),
